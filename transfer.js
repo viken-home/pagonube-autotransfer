@@ -146,7 +146,8 @@ async function getAvailableAmount(page) {
     txt = await page.evaluate(() => document.body.innerText).catch(() => '');
   }
   if (!txt || txt.trim().length < 20) { log('ERROR: No se pudo leer contenido de Pago Nube'); return null; }
-  log('Texto contenido (primeros 1500 chars):\n' + txt.slice(0, 1500));
+  // Repo is public: never log the sales table (customer names and amounts)
+  log('Texto contenido (sin tabla de pagos):\n' + txt.split(/\n\s*Pagos\s*\n/)[0].slice(0, 500));
 
   const lines = txt.split('\n').map(l => l.trim()).filter(Boolean);
 
@@ -200,6 +201,22 @@ async function clickTransfer(page) {
   return false;
 }
 
+// "Finanzas" redesign (Dec/2026): a floating popover can cover the checkbox/buttons and
+// swallow clicks. Close it via its own button if it has one, then hide any that remains.
+async function dismissPopovers(ctx) {
+  const popover = ctx.locator('#nimbus-popover-floating').first();
+  if (await popover.isVisible().catch(() => false)) {
+    const text = await popover.innerText().catch(() => '');
+    log('Popover tapando la pantalla, cerrándolo: ' + text.replace(/\s+/g, ' ').slice(0, 200));
+    const closeBtn = popover.locator('button')
+      .filter({ hasText: /^\s*(entendido|cerrar|listo|ok|omitir|ahora no)\s*$/i }).first();
+    if (await closeBtn.isVisible().catch(() => false)) {
+      await closeBtn.click({ timeout: 3000 }).catch(() => {});
+    }
+  }
+  await ctx.addStyleTag({ content: '#nimbus-popover-floating{display:none!important}' }).catch(() => {});
+}
+
 // TiendaNube added an intermediate "¿Cuánto querés transferir?" screen (Jul/2026)
 // between the balance-page Transferir click and the final review/confirm screen.
 async function selectFullAmount(page) {
@@ -210,6 +227,7 @@ async function selectFullAmount(page) {
   if (!(await checkboxLabel.isVisible({ timeout: 5000 }).catch(() => false))) {
     return false; // this screen didn't appear — old flow, nothing to do here
   }
+  await dismissPopovers(ctx);
   await checkboxLabel.click();
   await page.waitForTimeout(500);
   const continueBtn = ctx.locator('[data-testid="actContinue"]');
@@ -217,6 +235,7 @@ async function selectFullAmount(page) {
     log('ERROR: checkbox "Transferir total disponible" tildado pero no aparece "Continuar" habilitado.');
     return false;
   }
+  await dismissPopovers(ctx);
   await continueBtn.click();
   log('Monto completo seleccionado, "Continuar" clickeado ✓');
   await page.waitForTimeout(2500);
@@ -232,6 +251,7 @@ async function confirmTransfer(page) {
     log('ERROR: no se encontró el botón "Transferir" en la pantalla de confirmación final.');
     return false;
   }
+  await dismissPopovers(ctx);
   await btn.click();
   await page.waitForTimeout(3000);
 
@@ -318,9 +338,10 @@ async function run() {
 
   } catch (err) {
     log(`ERROR: ${err.message}`);
+    process.exitCode = 1; // so GitHub marks the run as failed and sends the email
   }
 
   await browser.close();
 }
 
-run().catch(err => log(`FATAL: ${err.message}`));
+run().catch(err => { log(`FATAL: ${err.message}`); process.exitCode = 1; });
