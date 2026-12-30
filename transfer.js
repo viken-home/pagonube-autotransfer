@@ -214,7 +214,16 @@ async function dismissPopovers(ctx) {
       await closeBtn.click({ timeout: 3000 }).catch(() => {});
     }
   }
-  await ctx.addStyleTag({ content: '#nimbus-popover-floating{display:none!important}' }).catch(() => {});
+  await ctx.evaluate(() => document.querySelectorAll('#nimbus-popover-floating')
+    .forEach(el => el.style.setProperty('display', 'none', 'important'))).catch(() => {});
+}
+
+// The popover can show up after dismissPopovers() ran, so a mouse click may still land on
+// it. Dispatch the click on the element itself: whatever is floating on top is irrelevant.
+// Exactly one click, never retried: the last button moves money.
+async function clickThrough(ctx, locator) {
+  await dismissPopovers(ctx);
+  await locator.evaluate(el => el.click(), null, { timeout: 10000 });
 }
 
 // TiendaNube added an intermediate "¿Cuánto querés transferir?" screen (Jul/2026)
@@ -225,18 +234,16 @@ async function selectFullAmount(page) {
   const ctx = frame || page;
   const checkboxLabel = ctx.locator('text=Transferir total disponible').first();
   if (!(await checkboxLabel.isVisible({ timeout: 5000 }).catch(() => false))) {
-    return false; // this screen didn't appear — old flow, nothing to do here
+    return true; // this screen didn't appear — old flow, nothing to do here
   }
-  await dismissPopovers(ctx);
-  await checkboxLabel.click();
-  await page.waitForTimeout(500);
+  await clickThrough(ctx, checkboxLabel);
+  await page.waitForTimeout(1000);
   const continueBtn = ctx.locator('[data-testid="actContinue"]');
-  if (!(await continueBtn.isVisible({ timeout: 3000 }).catch(() => false))) {
+  if (!(await continueBtn.isEnabled({ timeout: 3000 }).catch(() => false))) {
     log('ERROR: checkbox "Transferir total disponible" tildado pero no aparece "Continuar" habilitado.');
     return false;
   }
-  await dismissPopovers(ctx);
-  await continueBtn.click();
+  await clickThrough(ctx, continueBtn);
   log('Monto completo seleccionado, "Continuar" clickeado ✓');
   await page.waitForTimeout(2500);
   return true;
@@ -251,8 +258,7 @@ async function confirmTransfer(page) {
     log('ERROR: no se encontró el botón "Transferir" en la pantalla de confirmación final.');
     return false;
   }
-  await dismissPopovers(ctx);
-  await btn.click();
+  await clickThrough(ctx, btn);
   await page.waitForTimeout(3000);
 
   // Verify we actually left the review screen instead of trusting a silent click
@@ -323,8 +329,7 @@ async function run() {
     }
     log('Botón "Transferir" clickeado ✓');
 
-    await selectFullAmount(page);
-    const confirmed = await confirmTransfer(page);
+    const confirmed = (await selectFullAmount(page)) && (await confirmTransfer(page));
     await saveSession(context);
 
     if (confirmed) {
